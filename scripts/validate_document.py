@@ -8,7 +8,7 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.text.paragraph import Paragraph
 
-from gost import BIB, CAPTIONS, FONT, WEB, text
+from gost import BIB, CAPTIONS, FONT, WEB, chapter, text
 
 DATE = re.compile(r"дата обращения\s*:\s*(\d{1,2})\.(\d{1,2})\.(\d{4})", re.I)
 ADDRESS = re.compile(r"(?:https?://|www\.)[^\s<>()]+", re.I)
@@ -121,11 +121,29 @@ def validate(filename, gap="double", template=False):
                 for key in ("before", "after")):
             errors.append(f"Стиль {name}: проверьте Times New Roman 14, интервалы 0/0 и 1,5, выравнивание по ширине")
 
+    title_tables = [n for n in groups[0] if n.tag == qn("w:tbl")]
+    if len(title_tables) != 1:
+        errors.append("На титуле требуется таблица блока подписей")
+    else:
+        from docx.table import Table
+        rows = Table(title_tables[0], doc._body).rows
+        if len(rows) != 6 or any(len(row.cells) != 4 for row in rows):
+            errors.append("На титуле ожидаются два блока по три строки и четыре колонки")
+        else:
+            for i, label in ((0, "Исполнитель:"), (3, "Руководитель:")):
+                if (rows[i].cells[0].text != label or value(rows[i].cells[0].paragraphs[0], "jc") not in (None, "left")
+                        or value(rows[i+1].cells[3].paragraphs[0], "jc") != "right"
+                        or not rows[i+1].cells[3].text.strip()
+                        or [c.text for c in rows[i+2].cells[1:3]] != ["дата", "подпись"]):
+                    errors.append(f"Титул: проверьте выравнивание и данные блока «{label}»")
+
     bibliography = False
     found_refs = False
     current_table = None
     blocks = list(doc._body._element)[:-1]
     start = sum(map(len, groups[:2]))
+    first_body = next((i for i in range(start, len(blocks))
+                       if blocks[i].xpath(".//w:t[normalize-space()] | .//w:drawing | .//w:tbl")), start)
     for idx, node in enumerate(blocks[start:], start):
         if node.tag != qn("w:p"):
             if node.tag != qn("w:tbl"):
@@ -134,17 +152,32 @@ def validate(filename, gap="double", template=False):
         p = Paragraph(node, doc._body)
         t = text(p)
         role = p.style.name
-        if role.startswith("Heading "):
+        heading = role.startswith("Heading ")
+        numbered = role == "Heading 1" and chapter(p)
+        page_before = value(p, "pageBreakBefore")
+        has_break = page_before is not None and page_before not in OFF
+        if not has_break and p.paragraph_format.page_break_before:
+            has_break = True
+        if has_break != (numbered and idx != first_body) or node.xpath("./w:r/w:br[@w:type='page']"):
+            errors.append(f"Блок {idx+1}: ручной разрыв допустим перед началом нумерованной главы")
+        prose = node.xpath(".//w:t[not(ancestor::w:hyperlink or ancestor::w:ins or ancestor::w:del)]/text()")
+        if any("—" in re.sub(r"\x5cS*https?://\x5cS+|\x5cS*www\x5c.\x5cS+", "", run) for run in prose):
+            errors.append(f"Блок {idx+1}: для тире нужен символ «–»")
+        if heading:
             level = int(role.rsplit(" ", 1)[-1])
             bibliography = bool(BIB.fullmatch(t))
             found_refs |= bibliography
             if level == 1 and t != t.upper():
                 errors.append(f"Блок {idx+1}: ключевой заголовок должен быть прописными")
-            if value(p, "jc") != ("center" if level == 1 else "left"):
+            expected_align = "center" if level == 1 and not numbered else "left"
+            if (value(p, "jc") or "left") != expected_align:
                 errors.append(f"Блок {idx+1}: неверное выравнивание заголовка")
+        elif bibliography and t:
+            review.extend(f"Блок {idx+1}, источник: {note}" for note in reference_note(p))
+        if heading or role in CAPTIONS:
             for step in (-1, 1):
                 cursor = idx + step
-                if step == -1 and p.paragraph_format.page_break_before:
+                if step == -1 and has_break:
                     continue
                 separators = []
                 while start <= cursor < len(blocks) and blocks[cursor].tag == qn("w:p"):
@@ -153,14 +186,13 @@ def validate(filename, gap="double", template=False):
                         break
                     separators.append(neighbor)
                     cursor += step
-                if not start <= cursor < len(blocks) or blocks[cursor].xpath("./w:pPr/w:sectPr"):
+                if (not start <= cursor < len(blocks) or blocks[cursor].xpath("./w:pPr/w:sectPr")
+                        or (step == 1 and blocks[cursor].xpath("./w:pPr/w:pageBreakBefore[not(@w:val='0')]"))):
                     continue
                 expected_count, expected_line = (1, "480") if gap == "double" else (2, "240")
                 if len(separators) != expected_count or any(
                         text(s) or value(s, "spacing", "line") != expected_line for s in separators):
-                    errors.append(f"Блок {idx+1}: неверный разделитель заголовка")
-        elif bibliography and t:
-            review.extend(f"Блок {idx+1}, источник: {note}" for note in reference_note(p))
+                    errors.append(f"Блок {idx+1}: неверный разделитель заголовка или подписи")
         if role in CAPTIONS:
             step = -1 if role == "GostFigure" else 1
             cursor = idx + step
@@ -190,7 +222,7 @@ def validate(filename, gap="double", template=False):
         if not role.startswith("Heading ") and role not in CAPTIONS and value(p, "jc") != "both":
             errors.append(f"Блок {idx+1}: ожидается выравнивание по ширине")
         if not node.xpath("./w:pPr/w:numPr"):
-            first = "0" if role == "Heading 1" or role in CAPTIONS else "709"
+            first = "0" if (role == "Heading 1" and not numbered) or role in CAPTIONS else "709"
             if (value(p, "ind", "firstLine") or "0") != first:
                 errors.append(f"Блок {idx+1}: проверьте отступ первой строки")
         for r in p.runs + [r for h in p.hyperlinks for r in h.runs]:

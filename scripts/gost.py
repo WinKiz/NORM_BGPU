@@ -24,6 +24,7 @@ FIELDS = ("faculty", "department", "topic", "discipline", "course", "program", "
 LABELS = ("название факультета", "название кафедры", "тема", "дисциплина",
           "номер курса", "направление подготовки", "ФИО исполнителя", "ФИО руководителя")
 MAIN = re.compile(r"^(ВВЕДЕНИЕ|ЗАКЛЮЧЕНИЕ|ВЫВОДЫ|БИБЛИОГРАФИЯ|СПИСОК (?:ИСПОЛЬЗОВАНН[А-ЯЁ]+ )?(?:ИСПОЛЬЗУЕМЫХ )?(?:ИСТОЧНИКОВ|ЛИТЕРАТУРЫ)|ПРИЛОЖЕНИЕ(?:\s+.*)?)$", re.I)
+CHAPTER = re.compile(r"^(?:глава\s+)?\d+[.)]?\s+\S", re.I)
 BIB = re.compile(r"^(?:БИБЛИОГРАФИЯ|СПИСОК .*?(?:ИСТОЧНИКОВ|ЛИТЕРАТУРЫ))$", re.I)
 CAPTIONS = {
     "GostFigure": re.compile(r"^(?:Рисунок|Рис\.)\s+[А-ЯA-Z]?\d+(?:\.\d+)*\s*[-–—]\s*\S", re.I),
@@ -183,7 +184,7 @@ def page(section, left=3):
 
 def cover_data(path=None, year=None):
     data = json.loads(Path(path).read_text(encoding="utf-8-sig")) if path else {}
-    if not isinstance(data, dict) or set(data) - set(FIELDS + ("group",)):
+    if not isinstance(data, dict) or set(data) - set(FIELDS + ("group", "supervisor_position")):
         raise ValueError("Проверьте ключи JSON титульного листа")
     if any(not isinstance(v, str) or not v.strip() or "\n" in v or "\r" in v for v in data.values()):
         raise ValueError("Поля титула должны быть непустыми однострочными строками")
@@ -215,12 +216,35 @@ def front(doc, data, levels, gap):
     spacer()
     line("на тему: " + data["topic"], "GostBody")
     line("по дисциплине: " + data["discipline"], "GostBody")
+    line("направление подготовки: " + data["program"], "GostBody")
     line("")
-    for value in ("Исполнитель: " + data["student"],
-                  data["course"] + " курс" + (" · группа " + data["group"] if data.get("group") else ""),
-                  "Направление подготовки: " + data["program"],
-                  "Руководитель: " + data["supervisor"]):
-        line(value, align=Align.RIGHT)
+    signatures = title.add_table(rows=0, cols=4)
+    signatures.autofit = False
+    widths = (6.1, 2.35, 2.35, 6.2)
+    for col, width in zip(signatures.columns, widths):
+        col.width = Cm(width)
+    borders = replace(signatures._tbl.tblPr, "tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        borders.append(xml(edge, val="nil"))
+
+    def signature_row(values, keep):
+        row = signatures.add_row()
+        replace(row._tr.get_or_add_trPr(), "cantSplit")
+        for i, (cell, width, value) in enumerate(zip(row.cells, widths, values)):
+            cell.width = Cm(width)
+            p = cell.paragraphs[0]
+            p._p.get_or_add_pPr().append(xml("pStyle", val="GostCover"))
+            p.alignment = (Align.LEFT, Align.CENTER, Align.CENTER, Align.RIGHT)[i]
+            p.paragraph_format.keep_with_next = keep
+            p.add_run(value)
+
+    group = " – группа " + data["group"] if data.get("group") else ""
+    signature_row(("Исполнитель:", "", "", ""), True)
+    signature_row((data["course"] + " курс" + group, "______", "______", data["student"]), True)
+    signature_row(("", "дата", "подпись", ""), False)
+    signature_row(("Руководитель:", "", "", ""), True)
+    signature_row((data.get("supervisor_position", ""), "______", "______", data["supervisor"]), True)
+    signature_row(("", "дата", "подпись", ""), False)
     city = line(f'г. Благовещенск {data["year"]}')
     city._p.get_or_add_pPr().insert(1, xml("framePr", hAnchor="margin", vAnchor="margin",
                                          xAlign="center", yAlign="bottom", wrap="none", w=9921))
@@ -260,14 +284,40 @@ def heading_level(p, overrides, idx):
     return int(levels[0]) + 1 if levels and levels[0] in "012345678" else 0
 
 
+def chapter(p):
+    if MAIN.fullmatch(text(p)):
+        return False
+    if CHAPTER.match(text(p)):
+        return True
+    own = p._p.xpath("./w:pPr/w:numPr/w:numId/@w:val")
+    inherited = p.style._element.xpath("./w:pPr/w:numPr/w:numId/@w:val")
+    return (own or inherited or ["0"])[0] != "0"
+
+
+def normalize_dash(p):
+    for node in p._p.xpath(".//w:t[not(ancestor::w:hyperlink or ancestor::w:ins or ancestor::w:del)]"):
+        runs = re.split(r"(\S*https?://\S+|\S*www\.\S+)", node.text or "")
+        for i in range(0, len(runs), 2):
+            runs[i] = runs[i].replace("—", "–")
+        node.text = "".join(runs)
+
+
 def normalize(doc, body, overrides, table_headers, gap):
-    headers = []
+    separated = []
+    first_content = next((p._p for p in body if text(p) or not blank(p._p)), None)
     for idx, p in enumerate(body, 1):
+        normalize_dash(p)
+        for page_break in p._p.xpath("./w:r/w:br[@w:type='page']"):
+            page_break.getparent().remove(page_break)
+        p.paragraph_format.page_break_before = False
         t = text(p)
         level = heading_level(p, overrides, idx) if t else 0
         if level:
-            flags(p, f"Heading {level}", Align.CENTER if level == 1 else Align.LEFT,
-                  0 if level == 1 else 1.25)
+            numbered = level == 1 and chapter(p)
+            centered = level == 1 and not numbered
+            flags(p, f"Heading {level}", Align.CENTER if centered else Align.LEFT,
+                  0 if centered else 1.25)
+            p.paragraph_format.page_break_before = numbered and p._p is not first_content
             p.paragraph_format.keep_with_next = p.paragraph_format.keep_together = True
             replace(p._p.get_or_add_pPr(), "outlineLvl", val=level-1)
             if level == 1 and not p._p.xpath(".//w:instrText | .//w:fldSimple"):
@@ -276,13 +326,15 @@ def normalize(doc, body, overrides, table_headers, gap):
             for r in p._p.xpath(".//w:r[w:t]/w:rPr"):
                 replace(r, "caps", val=int(level == 1))
                 replace(r, "smallCaps", val=0)
-            headers.append(p)
+            separated.append(p)
             continue
         role = next((k for k, regex in CAPTIONS.items() if regex.match(t)), None)
         if role or (not t and p._p.xpath(".//w:drawing | .//w:pict")):
             role = role or "GostImage"
             flags(p, role, Align.CENTER if role in ("GostFigure", "GostImage") else Align.LEFT, 0)
             p.paragraph_format.keep_with_next = role != "GostFigure"
+            if role in CAPTIONS:
+                separated.append(p)
             if role == "GostFigure":
                 neighbor = p._p.getprevious()
                 gaps = []
@@ -297,7 +349,7 @@ def normalize(doc, body, overrides, table_headers, gap):
             geometry(p, first=0 if p._p.xpath("./w:pPr/w:numPr") else 1.25)
             for r in p.runs + [r for h in p.hyperlinks for r in h.runs]:
                 face(r)
-    for p in headers:
+    for p in separated:
         for left in (True, False):
             neighbor = p._p.getprevious() if left else p._p.getnext()
             while neighbor is not None and neighbor.tag == qn("w:p") and blank(neighbor):
@@ -308,7 +360,7 @@ def normalize(doc, body, overrides, table_headers, gap):
                 continue
             if left and (p.paragraph_format.page_break_before or neighbor.xpath("./w:pPr/w:sectPr")):
                 continue
-            if not left and neighbor.xpath("./w:pPr/w:sectPr"):
+            if not left and neighbor.xpath("./w:pPr/w:sectPr | ./w:pPr/w:pageBreakBefore[not(@w:val='0')]"):
                 continue
             if neighbor.tag == qn("w:p") and Paragraph(neighbor, doc._body).style.name == "GostSeparator":
                 continue
@@ -320,10 +372,11 @@ def normalize(doc, body, overrides, table_headers, gap):
                     p._p.addnext(sep)
                 pp = Paragraph(sep, doc._body)
                 flags(pp, "GostSeparator", Align.LEFT, 0, 2.0 if gap == "double" else 1.0)
-                pp.paragraph_format.keep_with_next = True
+                pp.paragraph_format.keep_with_next = left or p.style.name != "GostFigure"
     def cells(table):
         for cell in {c._tc: c for row in table.rows for c in row.cells}.values():
             for p in cell.paragraphs:
+                normalize_dash(p)
                 geometry(p, Align.LEFT, 0)
                 for r in p.runs + [r for h in p.hyperlinks for r in h.runs]:
                     face(r)
@@ -433,6 +486,8 @@ def build(args):
         page(section, 2 if idx == 0 else 3)
         if idx in (1, 2):
             section.start_type = WD_SECTION.NEW_PAGE
+        elif idx > 2:
+            section.start_type = WD_SECTION.CONTINUOUS
     numbering(doc)
     save(doc, args.output)
 

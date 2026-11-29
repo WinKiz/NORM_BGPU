@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
 from docx.oxml.ns import qn
 from docx.shared import Inches
 
@@ -52,13 +53,15 @@ class FormatterTests(unittest.TestCase):
         d.add_paragraph("Старый титул")
         d.add_paragraph("Старое содержание")
         d.add_paragraph("Введение")
-        d.add_paragraph("Обычный текст." )
+        body = d.add_paragraph("Обычный текст — пример.")
+        body.add_run().add_break(WD_BREAK.PAGE)
         d.add_paragraph("1 Пример главы")
-        d.add_paragraph("1.1 Пример подглавы")
+        sub = d.add_paragraph("1.1 Пример подглавы")
+        sub.paragraph_format.page_break_before = True
         pic = self.temp / "pixel.png"
         pic.write_bytes(PNG)
         d.add_picture(str(pic), width=Inches(.5))
-        d.add_paragraph("Рисунок 1 – Пример")
+        d.add_paragraph("Рисунок 1 — Пример")
         d.add_paragraph("Таблица 1 – Пример")
         table = d.add_table(2, 1)
         table.cell(0, 0).text = "Шапка"
@@ -84,14 +87,25 @@ class FormatterTests(unittest.TestCase):
         result = Document(self.output)
         values = [text(p) for p in result.paragraphs]
         self.assertNotIn("Старое содержание", values)
-        self.assertIn("Исполнитель: Тестовое имя", values)
+        self.assertEqual(result.tables[0].cell(0, 0).text, "Исполнитель:")
+        self.assertEqual(result.tables[0].cell(1, 3).text, "Тестовое имя")
+        self.assertEqual(result.tables[0].cell(1, 3).paragraphs[0].alignment, WD_ALIGN_PARAGRAPH.RIGHT)
+        self.assertIn("Обычный текст – пример.", values)
+        self.assertFalse(result.element.xpath(".//w:br[@w:type='page']"))
+        chapter = next(p for p in result.paragraphs if p.text == "1 ПРИМЕР ГЛАВЫ")
+        sub = next(p for p in result.paragraphs if p.text == "1.1 Пример подглавы")
+        self.assertEqual(chapter.alignment, WD_ALIGN_PARAGRAPH.LEFT)
+        self.assertTrue(chapter.paragraph_format.page_break_before)
+        self.assertFalse(sub.paragraph_format.page_break_before)
+        self.assertTrue(sub.paragraph_format.keep_with_next)
+        self.assertIn("Рисунок 1 – Пример", values)
         self.assertIn("1 ПРИМЕР ГЛАВЫ", values)
         self.assertIn("1.1 Пример подглавы", values)
         self.assertIn(good, values)
         self.assertIn(bad, values)
         self.assertEqual(len(result.inline_shapes), 1)
-        self.assertEqual(result.tables[0].cell(1, 0).text, "Строка")
-        self.assertTrue(result.tables[1].rows[0]._tr.xpath(".//w:tblHeader"))
+        self.assertEqual(result.tables[1].cell(1, 0).text, "Строка")
+        self.assertTrue(result.tables[2].rows[0]._tr.xpath(".//w:tblHeader"))
         report = validate(self.output, "two-single")
         self.assertEqual(report["errors"], [])
         self.assertEqual(sum("корректная дата" in x for x in report["review"]), 1)

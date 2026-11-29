@@ -1,14 +1,22 @@
 # Установка и запуск
 
-## Установка в Codex
+## Установка в агенте
 
-1. Распакуйте ZIP в папку пользовательских скиллов Codex. Для этой установки Windows используйте `%USERPROFILE%\.codex\skills`. Если Codex настроен на отдельный каталог `CODEX_HOME`, используйте каталог `skills` внутри него.
-2. Проверьте итоговый путь `%USERPROFILE%\.codex\skills\gost-document-formatter\SKILL.md`. В архиве уже есть папка `gost-document-formatter`, поэтому второй одноимённый уровень не нужен.
-3. Откройте новый чат Codex и введите `$gost-document-formatter` вместе с задачей и приложите DOCX. Если список скиллов ещё не обновился, перезапустите Codex.
+Распакуйте переносимый ZIP. При скачивании исходников из GitHub переименуйте извлечённый каталог `NORM_BGPU-main` в `gost-document-formatter`. Каталог должен совпадать с именем в метаданных `SKILL.md` по стандарту [Agent Skills](https://agentskills.io/specification). Для загрузки в Claude упакуйте этот каталог целиком. Готовый переносимый ZIP уже имеет такую структуру.
+
+| Среда | Как подключить |
+|---|---|
+| Codex | На Windows поместите папку в `%USERPROFILE%\.codex\skills` или в `skills` внутри настроенного каталога `CODEX_HOME`. В новом чате вызовите `$gost-document-formatter`. |
+| Claude Code | Поместите папку в `~/.claude/skills/` для личного использования или в `.claude/skills/` проекта. Вызовите `/gost-document-formatter`. [Документация Claude Code](https://code.claude.com/docs/en/skills). |
+| Claude в браузере и Claude Desktop | Если доступна загрузка пользовательских Skills, откройте Customize → Skills → Create skill → Upload a skill и загрузите готовый ZIP. Включите выполнение кода, если этого требуют настройки учётной записи. [Справка Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude). |
+| Deep Code с DeepSeek | Поместите папку в `~/.agents/skills/` или в `.deepcode/skills/` проекта. Выберите скилл через меню `/`. [Документация DeepSeek](https://github.com/deepseek-ai/awesome-deepseek-agent/blob/main/docs/deepcode.md#using-agent-skills). |
+| Другой агент с Agent Skills | Поместите каталог скилла в папку, указанную в документации агента. Запросите оформление курсовой БГПУ и приложите документ или передайте путь к нему. |
+| DeepSeek API или другой API с вызовом функций | Передайте агенту `SKILL.md` и связанные файлы. Подключите файловые операции и запуск Python или функции-обёртки для анализа, форматирования и проверки. Вызванные функции выполняет ваше приложение. [Документация DeepSeek API](https://api-docs.deepseek.com/guides/tool_calls/). |
+| Обычный чат без установки скиллов | Вставьте [готовый запрос](references/chat-prompt.md) и приложите исходный DOCX, правила и шаблон. В чате без возможности создать файл получите список правок, затем выполните форматирование скриптами ниже. |
 
 ## Запуск скриптов
 
-Python 3.10 или новее. Установите зависимости командой `python -m pip install -r requirements.txt`. Команды запускаются из папки скилла. Настольный Microsoft Word нужен для вычисления полей и проверки страниц. Для старого DOC сначала сделайте копию DOCX через «Сохранить как» в Word.
+Анализ, форматирование и структурная проверка запускаются в Windows, macOS и Linux при наличии Python 3.10+ и доступа к файлам. Установите зависимости командой `python -m pip install -r requirements.txt`. Команды запускаются из папки скилла. Для вычисления полей и подтверждения пагинации нужен настольный Microsoft Word. Если облачная среда не имеет Word, структурно проверенный DOCX можно открыть в Word отдельно для итоговой проверки. Для старого DOC сначала сделайте копию DOCX через «Сохранить как» в Word.
 
 ```powershell
 python -X utf8 scripts/inspect_document.py "исходная курсовая.docx"

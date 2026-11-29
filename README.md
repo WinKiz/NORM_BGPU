@@ -1,12 +1,10 @@
 # NORM BGPU
 
-Скилл Codex **gost-document-formatter** оформляет курсовые работы БГПУ в Word. Он собирает титул и автоматическое оглавление, настраивает нумерацию и проверяет оформление текста, рисунков, таблиц и библиографии.
+**gost-document-formatter** оформляет курсовые работы БГПУ в Word. Один пакет в формате [Agent Skills](https://agentskills.io/specification) используется в Codex, Claude, Deep Code с DeepSeek и других совместимых агентах. Скрипты анализа, форматирования и проверки можно запустить напрямую из Python.
 
-## Установка
-
-Скачайте или клонируйте репозиторий. Скопируйте его содержимое в папку `%USERPROFILE%\.codex\skills\gost-document-formatter`, чтобы `SKILL.md` лежал непосредственно в этой папке. В новом чате Codex вызовите `$gost-document-formatter` и приложите курсовую.
-
-- [Инструкция по установке и запуску](INSTALL.md)
+- [Установка в разных агентах и запуск из Python](INSTALL.md)
+- [Готовый запрос для обычного чата](references/chat-prompt.md)
 - [Шаблон курсовой БГПУ](assets/bgpu-coursework.docx)
 - [Правила оформления](references/formatting.md)
-- [Сверка с образцами и ограничения](references/samples.md)
+- [Различия образцов и ограничения](references/samples.md)
+

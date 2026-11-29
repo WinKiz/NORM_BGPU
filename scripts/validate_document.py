@@ -8,7 +8,7 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.text.paragraph import Paragraph
 
-from gost import BIB, CAPTIONS, FONT, WEB, chapter, text
+from gost import BIB, CAPTIONS, FONT, WEB, chapter, starts_page, text
 
 DATE = re.compile(r"дата обращения\s*:\s*(\d{1,2})\.(\d{1,2})\.(\d{4})", re.I)
 ADDRESS = re.compile(r"(?:https?://|www\.)[^\s<>()]+", re.I)
@@ -76,7 +76,8 @@ def validate(filename, gap="double", template=False):
         codes = []
         for part in (s.header, s.footer):
             if part.is_linked_to_previous:
-                errors.append(f"Раздел {i+1}: проверьте связь колонтитула с предыдущим разделом")
+                if i >= 2:
+                    errors.append(f"Раздел {i+1}: проверьте связь колонтитула с предыдущим разделом")
                 continue
             codes.extend(part._element.xpath(".//w:instrText/text() | .//w:fldSimple/@w:instr"))
             if i < 2 and part._element.xpath(".//w:t[normalize-space()]"):
@@ -94,6 +95,12 @@ def validate(filename, gap="double", template=False):
     cover = "\n".join(text(Paragraph(n, doc._body)) for n in groups[0] if n.tag == qn("w:p"))
     if not re.search(r"г\. Благовещенск\s+\d{4}\s*$", cover):
         errors.append("В конце титульного листа нет строки с городом и годом")
+    title_paras = [Paragraph(n, doc._body) for n in groups[0] if n.tag == qn("w:p")]
+    bottom = [p for p in title_paras if p.style.name == "GostCoverBottom"]
+    cities = [p for p in title_paras if p.style.name == "GostCoverCity"]
+    if (not bottom or any(text(p) for p in bottom) or len(cities) != 1
+            or cities[0]._p.xpath("./w:pPr/w:framePr")):
+        errors.append("Город должен быть обычным абзацем после пустых строк титула")
     if not template and re.search(r"\[\[.+?\]\]", "".join(doc.element.xpath(".//w:t/text()"))):
         review.append("Остались незаполненные поля [[…]]")
     toc_nodes = groups[1] if len(groups) > 1 else []
@@ -126,6 +133,13 @@ def validate(filename, gap="double", template=False):
         errors.append("На титуле требуется таблица блока подписей")
     else:
         from docx.table import Table
+        previous = title_tables[0].getprevious()
+        count = 0
+        while previous is not None and previous.tag == qn("w:p") and not text(Paragraph(previous, doc._body)):
+            count += 1
+            previous = previous.getprevious()
+        if count != 2:
+            errors.append("Перед блоком подписей титула требуется ровно две пустые строки")
         rows = Table(title_tables[0], doc._body).rows
         if len(rows) != 6 or any(len(row.cells) != 4 for row in rows):
             errors.append("На титуле ожидаются два блока по три строки и четыре колонки")
@@ -136,6 +150,9 @@ def validate(filename, gap="double", template=False):
                         or not rows[i+1].cells[3].text.strip()
                         or [c.text for c in rows[i+2].cells[1:3]] != ["дата", "подпись"]):
                     errors.append(f"Титул: проверьте выравнивание и данные блока «{label}»")
+                if any(not c.paragraphs[0]._p.xpath("./w:pPr/w:pBdr/w:bottom")
+                       for c in rows[i+1].cells[1:3]):
+                    errors.append(f"Титул: проверьте линии для даты и подписи блока «{label}»")
 
     bibliography = False
     found_refs = False
@@ -158,8 +175,8 @@ def validate(filename, gap="double", template=False):
         has_break = page_before is not None and page_before not in OFF
         if not has_break and p.paragraph_format.page_break_before:
             has_break = True
-        if has_break != (numbered and idx != first_body) or node.xpath("./w:r/w:br[@w:type='page']"):
-            errors.append(f"Блок {idx+1}: ручной разрыв допустим перед началом нумерованной главы")
+        if has_break != (role == "Heading 1" and starts_page(p) and idx != first_body) or node.xpath("./w:r/w:br[@w:type='page']"):
+            errors.append(f"Блок {idx+1}: проверьте начало раздела первого уровня на новой странице")
         prose = node.xpath(".//w:t[not(ancestor::w:hyperlink or ancestor::w:ins or ancestor::w:del)]/text()")
         if any("—" in re.sub(r"\x5cS*https?://\x5cS+|\x5cS*www\x5c.\x5cS+", "", run) for run in prose):
             errors.append(f"Блок {idx+1}: для тире нужен символ «–»")
@@ -188,6 +205,9 @@ def validate(filename, gap="double", template=False):
                     cursor += step
                 if (not start <= cursor < len(blocks) or blocks[cursor].xpath("./w:pPr/w:sectPr")
                         or (step == 1 and blocks[cursor].xpath("./w:pPr/w:pageBreakBefore[not(@w:val='0')]"))):
+                    continue
+                anchor = node if step == -1 else blocks[cursor]
+                if not separators and anchor.xpath("./w:bookmarkStart[starts-with(@w:name, 'GostTopGap')]"):
                     continue
                 expected_count, expected_line = (1, "480") if gap == "double" else (2, "240")
                 if len(separators) != expected_count or any(

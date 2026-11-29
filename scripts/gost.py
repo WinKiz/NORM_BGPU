@@ -113,7 +113,8 @@ def style(doc, name):
 
 def configure(doc, gap):
     for name in ("Normal", "Default Paragraph Font", "Hyperlink", "FollowedHyperlink",
-                 "Header", "Footer", "GostCover", "GostContents", "GostSeparator",
+                 "Header", "Footer", "GostCover", "GostCoverBottom", "GostCoverCity",
+                 "GostContents", "GostSeparator",
                  "GostBody", "GostFigure", "GostTable", "GostContinuation", "GostImage",
                  *(f"Heading {i}" for i in range(1, 10)),
                  *(f"TOC {i}" for i in range(1, 10))):
@@ -125,7 +126,7 @@ def configure(doc, gap):
             continue
         item.font.bold = item.font.italic = item.font.all_caps = item.font.small_caps = False
         align, first = Align.JUSTIFY, 0
-        if name in ("GostCover", "GostContents", "Heading 1", "GostFigure", "GostImage"):
+        if name in ("GostCover", "GostCoverBottom", "GostCoverCity", "GostContents", "Heading 1", "GostFigure", "GostImage"):
             align = Align.CENTER
         if name == "GostBody" or name == "Normal":
             first = 1.25
@@ -216,18 +217,18 @@ def front(doc, data, levels, gap):
     spacer()
     line("на тему: " + data["topic"], "GostBody")
     line("по дисциплине: " + data["discipline"], "GostBody")
-    line("направление подготовки: " + data["program"], "GostBody")
+    line("")
     line("")
     signatures = title.add_table(rows=0, cols=4)
     signatures.autofit = False
-    widths = (6.1, 2.35, 2.35, 6.2)
+    widths = (6.2, 2.8, 2.8, 5.2)
     for col, width in zip(signatures.columns, widths):
         col.width = Cm(width)
     borders = replace(signatures._tbl.tblPr, "tblBorders")
     for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
         borders.append(xml(edge, val="nil"))
 
-    def signature_row(values, keep):
+    def signature_row(values, keep, signature=False):
         row = signatures.add_row()
         replace(row._tr.get_or_add_trPr(), "cantSplit")
         for i, (cell, width, value) in enumerate(zip(row.cells, widths, values)):
@@ -237,17 +238,22 @@ def front(doc, data, levels, gap):
             p.alignment = (Align.LEFT, Align.CENTER, Align.CENTER, Align.RIGHT)[i]
             p.paragraph_format.keep_with_next = keep
             p.add_run(value)
+            if signature and i in (1, 2):
+                p.add_run("\u00a0")
+                p.paragraph_format.left_indent = p.paragraph_format.right_indent = Cm(.18)
+                borders = p._p.pPr.insert_element_before(xml("pBdr"), "w:spacing", "w:ind", "w:jc")
+                borders.append(xml("bottom", val="single", sz=4, space=0, color="000000"))
 
     group = " – группа " + data["group"] if data.get("group") else ""
     signature_row(("Исполнитель:", "", "", ""), True)
-    signature_row((data["course"] + " курс" + group, "______", "______", data["student"]), True)
-    signature_row(("", "дата", "подпись", ""), False)
+    signature_row((data["course"] + " курс" + group, "", "", data["student"]), True, signature=True)
+    signature_row((data["program"], "дата", "подпись", ""), False)
     signature_row(("Руководитель:", "", "", ""), True)
-    signature_row((data.get("supervisor_position", ""), "______", "______", data["supervisor"]), True)
+    signature_row((data.get("supervisor_position", ""), "", "", data["supervisor"]), True, signature=True)
     signature_row(("", "дата", "подпись", ""), False)
-    city = line(f'г. Благовещенск {data["year"]}')
-    city._p.get_or_add_pPr().insert(1, xml("framePr", hAnchor="margin", vAnchor="margin",
-                                         xAlign="center", yAlign="bottom", wrap="none", w=9921))
+    for _ in range(5):
+        line("", "GostCoverBottom")
+    line(f'г. Благовещенск {data["year"]}', "GostCoverCity")
     title.add_section(WD_SECTION.NEW_PAGE)
     page(title.sections[-1])
     line("СОДЕРЖАНИЕ", "GostContents")
@@ -269,7 +275,9 @@ def flags(p, role, align, first, line=1.5):
 
 
 def blank(p):
-    return not p.xpath('./*[not(self::w:pPr or self::w:r)] | ./w:r/*[not(self::w:rPr)] | ./w:pPr/w:sectPr | ./w:pPr/w:pageBreakBefore[not(@w:val="0")]')
+    return not p.xpath('./*[not(self::w:pPr or self::w:r)] | '
+                       './w:r/*[not(self::w:rPr or self::w:tab or (self::w:t and not(normalize-space())))] | '
+                       './w:pPr/w:sectPr | ./w:pPr/w:pageBreakBefore[not(@w:val="0")]')
 
 
 def heading_level(p, overrides, idx):
@@ -292,6 +300,10 @@ def chapter(p):
     own = p._p.xpath("./w:pPr/w:numPr/w:numId/@w:val")
     inherited = p.style._element.xpath("./w:pPr/w:numPr/w:numId/@w:val")
     return (own or inherited or ["0"])[0] != "0"
+
+
+def starts_page(p):
+    return chapter(p) or bool(MAIN.fullmatch(text(p)))
 
 
 def normalize_dash(p):
@@ -317,7 +329,7 @@ def normalize(doc, body, overrides, table_headers, gap):
             centered = level == 1 and not numbered
             flags(p, f"Heading {level}", Align.CENTER if centered else Align.LEFT,
                   0 if centered else 1.25)
-            p.paragraph_format.page_break_before = numbered and p._p is not first_content
+            p.paragraph_format.page_break_before = level == 1 and starts_page(p) and p._p is not first_content
             p.paragraph_format.keep_with_next = p.paragraph_format.keep_together = True
             replace(p._p.get_or_add_pPr(), "outlineLvl", val=level-1)
             if level == 1 and not p._p.xpath(".//w:instrText | .//w:fldSimple"):
